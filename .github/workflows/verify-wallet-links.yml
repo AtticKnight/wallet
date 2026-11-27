@@ -1,0 +1,54 @@
+name: Verify shared payment links
+on:
+  push:
+    branches: [verify/shared-payment-link]
+permissions:
+  contents: read
+jobs:
+  fixed:
+    name: Wallet tests with the shared-link fix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run the desktop and headless browser test suites
+        run: ./gradlew --no-daemon :composeApp:desktopTest :composeApp:wasmJsBrowserTest
+  regression:
+    name: Reproduce the two broken cases against the original parser
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Restore the original parser and check the expected assertions
+        run: |
+          git show 3be0cd3fedd28c53b2fe26f64b086ccbbac123fe:composeApp/src/commonMain/kotlin/cash/atto/wallet/ui/AttoPaymentRequest.kt > composeApp/src/commonMain/kotlin/cash/atto/wallet/ui/AttoPaymentRequest.kt
+          if ./gradlew --no-daemon :composeApp:desktopTest --tests 'cash.atto.wallet.ui.AttoPaymentRequestsTest'; then
+            echo 'The baseline unexpectedly passed.'
+            exit 1
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree.ElementTree import parse
+          path = next(Path('composeApp/build/test-results').rglob('TEST-*AttoPaymentRequestsTest*.xml'))
+          root = parse(path).getroot()
+          cases = root.findall('testcase')
+          failures = [c for c in cases if c.find('failure') is not None]
+          assert len(cases) == 4 and len(failures) == 2, [(c.get('name'), c.find('failure') is not None) for c in cases]
+          assert all('atto%3A%2F%2F' in c.find('failure').get('message', '').upper().replace('ATTO','atto') for c in failures)
+          print('Both generated-link assertions failed against the original parser. The two compatibility cases passed.')
+          PY
